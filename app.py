@@ -19,7 +19,6 @@ st.markdown("""
     .stButton > button { width: 100%; padding: 14px; font-size: 16px; font-weight: bold; border-radius: 10px; margin-top: 5px; }
     .stTextInput > div > div > input, .stDateInput > div > div > input { font-size: 16px; padding: 12px; }
     h1 {text-align: center; font-size: 24px; margin-bottom: 10px;}
-    .report-card { background: #f9f9f9; padding: 15px; border-radius: 10px; margin-bottom: 15px; border: 1px solid #ddd; }
     </style>
 """, unsafe_allow_html=True)
 
@@ -29,7 +28,6 @@ def get_today_ist(): return datetime.now(IST).strftime("%Y-%m-%d")
 def get_time_ist(): return datetime.now(IST).strftime("%H:%M:%S")
 
 def compress_image_to_base64(uploaded_file, max_size=(640, 640)):
-    """Compresses image to save database space and returns Base64 string."""
     if uploaded_file is None: return None
     img = Image.open(uploaded_file)
     img.thumbnail(max_size, Image.Resampling.LANCZOS)
@@ -48,7 +46,6 @@ def init_db():
     conn = get_conn(); c = conn.cursor()
     c.execute("""CREATE TABLE IF NOT EXISTS staff (
         staff_id TEXT PRIMARY KEY, full_name TEXT UNIQUE COLLATE NOCASE, role TEXT NOT NULL)""")
-    # Added checkin_img and checkout_img columns
     c.execute("""CREATE TABLE IF NOT EXISTS attendance (
         id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id TEXT NOT NULL, full_name TEXT NOT NULL, 
         role TEXT NOT NULL, date TEXT NOT NULL, arrival TEXT, departure TEXT,
@@ -89,7 +86,7 @@ def do_clock_in(staff_id, name, role, today, now, img_b64):
     conn = get_conn(); c = conn.cursor()
     c.execute("INSERT INTO attendance(staff_id, full_name, role, date, arrival, departure, checkin_img) VALUES (?,?,?,?,?,?,?)", 
               (staff_id, name, role, today, now, None, img_b64))
-    conn.commit(); conn.close(); return True, "Clocked IN with photo!"
+    conn.commit(); conn.close(); return True, "Clocked IN successfully!"
 
 def do_clock_out(staff_id, today, now, img_b64):
     s = get_today_status(staff_id, today)
@@ -99,7 +96,7 @@ def do_clock_out(staff_id, today, now, img_b64):
     if hours < 3: return False, f"Wait {int((3 - hours) * 60)} mins (Min 3h shift)."
     conn = get_conn(); c = conn.cursor()
     c.execute("UPDATE attendance SET departure=?, checkout_img=? WHERE id=?", (now, img_b64, s["id"]))
-    conn.commit(); conn.close(); return True, "Clocked OUT with photo!"
+    conn.commit(); conn.close(); return True, "Clocked OUT successfully!"
 
 # ============ UI ============
 st.title("🏥 Hospital Attendance")
@@ -145,46 +142,55 @@ with tab_att:
         now = get_time_ist()
         status = get_today_status(sid, today)
 
-        # Camera Inputs
-        checkin_photo = st.camera_input("📸 Take Check-In Photo", key=f"cam_in_{sid}")
-        
-        can_in = status["state"] == "not_clocked"
-        can_out = False
-        checkout_photo = None
-        
-        if status["state"] == "open":
+        if status["state"] == "not_clocked":
+            st.info("Tap the button below to open camera, take a selfie, and Clock In instantly.")
+            clock_in_photo = st.camera_input("🟢 TAP TO CLOCK IN & TAKE SELFIE", key=f"cam_in_{sid}")
+            if clock_in_photo is not None:
+                img_b64 = compress_image_to_base64(clock_in_photo)
+                ok, msg = do_clock_in(sid, name, role, today, now, img_b64)
+                if ok:
+                    st.success(f"✅ {msg} Time: {now}")
+                    st.session_state[f"cam_in_{sid}"] = None
+                    st.rerun()
+                else:
+                    st.error(msg)
+
+        elif status["state"] == "open":
             arr = datetime.strptime(f"{today} {status['arrival']}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
             hrs = (datetime.now(IST) - arr).total_seconds() / 3600
-            can_out = hrs >= 3
+            st.success(f"✅ Clocked IN at {status['arrival']}")
             
-            # Show existing checkin photo
-            if status.get("checkin_img"):
-                st.image(base64.b64decode(status["checkin_img"]), caption="Your Check-In Photo", width=150)
-                
-            if not can_out:
-                st.info(f"⏳ Wait **{int((3 - hrs) * 60)} min** to Clock Out.")
+            if status.get("checkin_img") and isinstance(status["checkin_img"], str):
+                st.image(base64.b64decode(status["checkin_img"]), caption="Check-In Selfie", width=150)
+
+            if hrs < 3:
+                st.warning(f"⏳ Minimum 3 hours required. Wait **{int((3 - hrs) * 60)} mins** to Clock Out.")
             else:
-                checkout_photo = st.camera_input("📸 Take Check-Out Photo", key=f"cam_out_{sid}")
-                
+                st.info("3 hours completed. Tap below to take a selfie and Clock Out.")
+                clock_out_photo = st.camera_input("🔴 TAP TO CLOCK OUT & TAKE SELFIE", key=f"cam_out_{sid}")
+                if clock_out_photo is not None:
+                    img_b64 = compress_image_to_base64(clock_out_photo)
+                    ok, msg = do_clock_out(sid, today, now, img_b64)
+                    if ok:
+                        st.success(f"🏁 {msg} Time: {now}")
+                        st.session_state[f"cam_out_{sid}"] = None
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
         elif status["state"] == "completed":
             st.success("✅ Shift completed for today.")
-
-        # Action Buttons
-        if st.button("🟢 CLOCK IN", use_container_width=True, disabled=not can_in, type="primary"):
-            if not checkin_photo:
-                st.error("Please take a photo before Clocking In!")
-            else:
-                img_b64 = compress_image_to_base64(checkin_photo)
-                ok, msg = do_clock_in(sid, name, role, today, now, img_b64)
-                (st.success if ok else st.error)(msg); st.rerun()
-                
-        if st.button("🔴 CLOCK OUT", use_container_width=True, disabled=not can_out, type="secondary"):
-            if not checkout_photo:
-                st.error("Please take a photo before Clocking Out!")
-            else:
-                img_b64 = compress_image_to_base64(checkout_photo)
-                ok, msg = do_clock_out(sid, today, now, img_b64)
-                (st.success if ok else st.error)(msg); st.rerun()
+            conn = get_conn(); c = conn.cursor()
+            c.execute("SELECT checkin_img, checkout_img FROM attendance WHERE staff_id=? AND date=?", (sid, today))
+            imgs = c.fetchone(); conn.close()
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                if imgs and imgs[0] and isinstance(imgs[0], str):
+                    st.image(base64.b64decode(imgs[0]), caption="Check-In Selfie", width=150)
+            with col2:
+                if imgs and imgs[1] and isinstance(imgs[1], str):
+                    st.image(base64.b64decode(imgs[1]), caption="Check-Out Selfie", width=150)
 
 # ---------- TAB 3: REPORT ----------
 with tab_rep:
@@ -207,12 +213,12 @@ with tab_rep:
         if df.empty:
             st.info(f"No records found.")
         else:
-            # Display as Cards for Mobile (with images)
             for _, row in df.iterrows():
                 with st.container():
                     col1, col2 = st.columns([1, 2])
                     with col1:
-                        if row['checkin_img']:
+                        # FIX: Use pd.notna to check for empty images
+                        if pd.notna(row['checkin_img']) and isinstance(row['checkin_img'], str):
                             st.image(base64.b64decode(row['checkin_img']), width=100)
                         else:
                             st.write("No Photo")
@@ -222,34 +228,30 @@ with tab_rep:
                         st.caption(f"Status: {row['status']}")
                 st.divider()
 
-            # Excel Export with Images
             def create_excel_with_images(dataframe):
                 buffer = io.BytesIO()
                 with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                    # Drop image columns for the text sheet
                     df_text = dataframe.drop(columns=['checkin_img', 'checkout_img'])
                     df_text.to_excel(writer, index=False, sheet_name="Attendance")
-                    
                     ws = writer.sheets["Attendance"]
-                    # Adjust column widths
                     ws.column_dimensions['A'].width = 12
                     ws.column_dimensions['B'].width = 15
                     ws.column_dimensions['C'].width = 20
+                    ws.column_dimensions['D'].width = 15
+                    ws.column_dimensions['E'].width = 15
                     
-                    # Insert images into column D and E
                     for idx, row in dataframe.iterrows():
-                        excel_row = idx + 2 # +2 because of header and 1-based index
+                        excel_row = idx + 2
                         ws.row_dimensions[excel_row].height = 60
                         
-                        if row['checkin_img']:
-                            img_data = base64.b64decode(row['checkin_img'])
-                            img = XLImage(io.BytesIO(img_data))
+                        # FIX: Strictly check if image data is a valid string before decoding
+                        if pd.notna(row['checkin_img']) and isinstance(row['checkin_img'], str):
+                            img = XLImage(io.BytesIO(base64.b64decode(row['checkin_img'])))
                             img.width = 50; img.height = 50
                             ws.add_image(img, f"D{excel_row}")
                             
-                        if row['checkout_img']:
-                            img_data = base64.b64decode(row['checkout_img'])
-                            img = XLImage(io.BytesIO(img_data))
+                        if pd.notna(row['checkout_img']) and isinstance(row['checkout_img'], str):
+                            img = XLImage(io.BytesIO(base64.b64decode(row['checkout_img'])))
                             img.width = 50; img.height = 50
                             ws.add_image(img, f"E{excel_row}")
                 return buffer.getvalue()
