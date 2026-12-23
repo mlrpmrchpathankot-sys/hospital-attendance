@@ -13,23 +13,55 @@ from PIL import Image
 # ============ PAGE SETUP ============
 st.set_page_config(page_title="Hospital Attendance", page_icon="🏥", layout="centered", initial_sidebar_state="collapsed")
 
-# ============ MOBILE APP STYLING ============
+# ============ MOBILE APP STYLING (Custom Button Replacement) ============
 st.markdown("""
     <style>
+    /* Hide Streamlit default chrome */
     #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
     .stDeployButton {display: none;}
-    .stButton > button { width: 100%; padding: 14px; font-size: 16px; font-weight: bold; border-radius: 10px; margin-top: 5px; }
-    .stTextInput > div > div > input, .stDateInput > div > div > input { font-size: 16px; padding: 12px; }
     h1 {text-align: center; font-size: 24px; margin-bottom: 10px;}
     div[data-testid="stRadio"] > label { font-size: 14px; font-weight: bold; }
-    
-    div[data-testid="stFileUploader"] { width: 100%; margin-top: 10px; }
-    div[data-testid="stFileUploader"] > section { padding: 0; border: none; }
-    div[data-testid="stFileUploader"] > section > button {
-        width: 100%; padding: 16px; font-size: 18px; font-weight: bold; border-radius: 12px;
-        color: white; border: none; cursor: pointer; margin-top: 5px;
+
+    /* --- CUSTOM CAMERA BUTTON STYLING --- */
+    div[data-testid="stFileUploader"] {
+        width: 100%;
+        margin-top: 15px;
     }
-    div[data-testid="stFileUploader"] > section > p { display: none; }
+    /* Hide the default widget label */
+    div[data-testid="stFileUploader"] > label {
+        display: none !important;
+    }
+    /* Hide the "Take photo or upload" text */
+    div[data-testid="stFileUploader"] > section > p {
+        display: none !important;
+    }
+    /* Style the actual button, hide its original text, and make it look like a primary button */
+    div[data-testid="stFileUploader"] > section > button {
+        width: 100%;
+        padding: 18px;
+        font-size: 20px;
+        font-weight: bold;
+        border-radius: 12px;
+        border: none;
+        cursor: pointer;
+        margin-top: 5px;
+        background-color: #28a745 !important; /* Green color */
+        color: transparent !important; /* Hides the default "Take photo" text */
+        position: relative;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+    }
+    /* Inject our custom text over the button */
+    div[data-testid="stFileUploader"] > section > button::after {
+        content: "📷 Click to Check In";
+        color: white;
+        position: absolute;
+        left: 0;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 100%;
+        text-align: center;
+        pointer-events: none; /* Allows clicks to pass through to the real button */
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -181,14 +213,15 @@ with tab_att:
         # --- NOT CLOCKED IN YET ---
         if status["state"] == "not_clocked":
             st.info("Tap the button below to open camera and Check In instantly.")
-            clock_in_photo = st.camera_input("🟢 Check In", key=f"cam_in_{sid}")
+            
+            # The Camera Input IS the Check In button (styled via CSS)
+            clock_in_photo = st.camera_input("", key=f"cam_in_{sid}")
             
             if clock_in_photo is not None:
                 img_b64 = compress_image_to_base64(clock_in_photo)
                 ok, msg = do_clock_in(sid, name, role, today, now, img_b64)
                 if ok:
                     st.success(f"✅ {msg} Time: {now}")
-                    # FIX: Removed manual session state reset to prevent Streamlit crash
                     st.rerun() 
                 else: 
                     st.error(msg)
@@ -205,15 +238,16 @@ with tab_att:
             if hrs < 3:
                 st.warning(f"⏳ Minimum 3 hours required. Wait **{int((3 - hrs) * 60)} mins** to Check Out.")
             else:
-                st.info("3 hours completed. Tap below to take a selfie and Check Out.")
-                clock_out_photo = st.camera_input("🔴 Check Out", key=f"cam_out_{sid}")
+                st.info("3 hours completed. Tap the button below to take a selfie and Check Out.")
+                
+                # The Camera Input IS the Check Out button (styled via CSS)
+                clock_out_photo = st.camera_input("", key=f"cam_out_{sid}")
                 
                 if clock_out_photo is not None:
                     img_b64 = compress_image_to_base64(clock_out_photo)
                     ok, msg = do_clock_out(sid, today, now, img_b64)
                     if ok:
                         st.success(f"🏁 {msg} Time: {now}")
-                        # FIX: Removed manual session state reset to prevent Streamlit crash
                         st.rerun()
                     else: 
                         st.error(msg)
