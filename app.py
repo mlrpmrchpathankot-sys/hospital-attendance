@@ -5,8 +5,6 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import io
 import base64
-import shutil
-import os
 from pathlib import Path
 from openpyxl.drawing.image import Image as XLImage
 from PIL import Image
@@ -35,6 +33,7 @@ st.markdown("""
         transform: translateY(-50%); width: 100%; text-align: center; pointer-events: none;
     }
     div[data-testid="stFileUploader"] > section > p { display: none; }
+    .access-instructions { background: #f0f8ff; padding: 15px; border-radius: 8px; border-left: 4px solid #2196F3; margin: 10px 0; }
     </style>
 """, unsafe_allow_html=True)
 
@@ -51,7 +50,7 @@ def compress_image_to_base64(uploaded_file, max_size=(640, 640)):
     img.save(buffer, format="JPEG", quality=70)
     return base64.b64encode(buffer.getvalue()).decode('utf-8')
 
-# ============ DATABASE (SQLite for stability) ============
+# ============ DATABASE ============
 DB_FILE = "hospital.db"
 
 def get_conn():
@@ -246,6 +245,7 @@ with tab_rep:
                         st.caption(f"Status: {row['status']}")
                 st.divider()
 
+            # Excel Export with Images
             def create_excel_with_images(dataframe):
                 buffer = io.BytesIO()
                 with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
@@ -275,58 +275,66 @@ with tab_rep:
 
     # ============ BACKUP & MS ACCESS EXPORT ============
     st.divider()
-    st.subheader("💾 Data Safety & MS Access Export")
+    st.subheader("💾 Data Backup & Export")
     
-    col_db, col_mdb = st.columns(2)
+    # Excel Export for MS Access
+    st.markdown("### 📊 Export for Microsoft Access")
+    st.markdown("""
+    <div class="access-instructions">
+    <strong>How to import into MS Access:</strong><br>
+    1. Click the button below to download the Excel file<br>
+    2. Open Microsoft Access on your Windows PC<br>
+    3. Go to <strong>External Data</strong> tab → <strong>New Data Source</strong> → <strong>From File</strong> → <strong>Excel</strong><br>
+    4. Select the downloaded file and click <strong>OK</strong><br>
+    5. Choose <strong>"Import the source data into a new table"</strong> and click <strong>Finish</strong><br>
+    6. Your data is now in Access! ✅
+    </div>
+    """, unsafe_allow_html=True)
     
-    with col_db:
-        st.caption("Download raw database backup:")
-        if Path(DB_FILE).exists():
-            with open(DB_FILE, "rb") as f:
-                st.download_button(label="⬇️ Download .db Backup", data=f, file_name=f"hospital_backup_{get_today_ist()}.db", mime="application/octet-stream", use_container_width=True)
-
-    with col_mdb:
-        st.caption("Convert to Microsoft Access (.mdb):")
-        try:
-            import pypyodbc
+    if Path(DB_FILE).exists():
+        conn = get_conn()
+        full_df = pd.read_sql_query("""
+            SELECT a.date AS 'Date', s.staff_id AS 'StaffID', s.full_name AS 'FullName', 
+                   s.role AS 'Role', s.employment_type AS 'EmploymentType', s.gender AS 'Gender',
+                   a.arrival AS 'ArrivalTime', a.departure AS 'DepartureTime',
+                   CASE WHEN a.departure IS NULL THEN 'ON SHIFT' ELSE 'COMPLETED' END AS 'Status'
+            FROM attendance a 
+            JOIN staff s ON a.staff_id = s.staff_id
+            ORDER BY a.date DESC
+        """, conn)
+        conn.close()
+        
+        if not full_df.empty:
+            buffer = io.BytesIO()
+            with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+                full_df.to_excel(writer, index=False, sheet_name="AttendanceData")
             
-            def export_to_mdb():
-                mdb_file = "hospital_data.mdb"
-                if os.path.exists(mdb_file): os.remove(mdb_file)
-                
-                # Create new Access database
-                pypyodbc.win_create_mdb(mdb_file)
-                conn_str = f"DRIVER={{Microsoft Access Driver (*.mdb)}};DBQ={mdb_file};"
-                conn = pypyodbc.connect(conn_str)
-                cursor = conn.cursor()
-                
-                # Create tables
-                cursor.execute("""CREATE TABLE staff (
-                    staff_id TEXT PRIMARY KEY, full_name TEXT, role TEXT,
-                    employment_type TEXT, gender TEXT)""")
-                cursor.execute("""CREATE TABLE attendance (
-                    id AUTOINCREMENT PRIMARY KEY, staff_id TEXT, full_name TEXT, 
-                    role TEXT, date TEXT, arrival TEXT, departure TEXT)""")
-                
-                # Copy data from SQLite to Access
-                sqlite_conn = get_conn()
-                staff_data = sqlite_conn.execute("SELECT staff_id, full_name, role, employment_type, gender FROM staff").fetchall()
-                for row in staff_data:
-                    cursor.execute("INSERT INTO staff (staff_id, full_name, role, employment_type, gender) VALUES (?,?,?,?,?)", row)
-                
-                att_data = sqlite_conn.execute("SELECT staff_id, full_name, role, date, arrival, departure FROM attendance").fetchall()
-                for row in att_data:
-                    cursor.execute("INSERT INTO attendance (staff_id, full_name, role, date, arrival, departure) VALUES (?,?,?,?,?,?)", row)
-                
-                sqlite_conn.close()
-                conn.commit(); conn.close()
-                return mdb_file
-
-            if st.button("📥 Export to MS Access (.mdb)", use_container_width=True):
-                mdb_path = export_to_mdb()
-                with open(mdb_path, "rb") as f:
-                    st.download_button(label="⬇️ Click to Save .mdb File", data=f, file_name="hospital_data.mdb", mime="application/x-msaccess", use_container_width=True)
-                st.success("Ready to open in Microsoft Access!")
-                
-        except Exception as e:
-            st.warning("MS Access export requires Windows. Please use the Excel Export and import it into Access.")
+            st.download_button(
+                label="⬇️ Download Full Database as Excel (for MS Access Import)",
+                data=buffer.getvalue(),
+                file_name=f"Hospital_Full_Database_{get_today_ist()}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                type="primary"
+            )
+            st.success("✅ This Excel file can be imported directly into Microsoft Access!")
+        else:
+            st.info("No attendance records to export yet.")
+    
+    st.divider()
+    
+    # Raw Database Backup
+    st.markdown("### 🗄️ Raw Database Backup")
+    st.caption("Download the complete database file (for advanced users)")
+    if Path(DB_FILE).exists():
+        with open(DB_FILE, "rb") as f:
+            st.download_button(
+                label="⬇️ Download .db Backup File",
+                data=f,
+                file_name=f"hospital_backup_{get_today_ist()}.db",
+                mime="application/octet-stream",
+                use_container_width=True
+            )
+        st.success("✅ This is the complete database with all records and photos.")
+    else:
+        st.warning("No database file found.")
