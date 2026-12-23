@@ -19,6 +19,12 @@ st.markdown("""
     .stButton > button { width: 100%; padding: 14px; font-size: 16px; font-weight: bold; border-radius: 10px; margin-top: 5px; }
     .stTextInput > div > div > input, .stDateInput > div > div > input { font-size: 16px; padding: 12px; }
     h1 {text-align: center; font-size: 24px; margin-bottom: 10px;}
+    
+    /* Make radio buttons look better on mobile */
+    div[data-testid="stRadio"] > label {
+        font-size: 14px;
+        font-weight: bold;
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -45,29 +51,39 @@ def get_conn():
 def init_db():
     conn = get_conn(); c = conn.cursor()
     c.execute("""CREATE TABLE IF NOT EXISTS staff (
-        staff_id TEXT PRIMARY KEY, full_name TEXT UNIQUE COLLATE NOCASE, role TEXT NOT NULL)""")
+        staff_id TEXT PRIMARY KEY, full_name TEXT UNIQUE COLLATE NOCASE, role TEXT NOT NULL,
+        employment_type TEXT NOT NULL, gender TEXT NOT NULL)""")
     c.execute("""CREATE TABLE IF NOT EXISTS attendance (
         id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id TEXT NOT NULL, full_name TEXT NOT NULL, 
         role TEXT NOT NULL, date TEXT NOT NULL, arrival TEXT, departure TEXT,
         checkin_img TEXT, checkout_img TEXT)""")
+    
+    # Handle database upgrade for existing apps
+    try:
+        c.execute("ALTER TABLE staff ADD COLUMN employment_type TEXT DEFAULT 'Regular'")
+        c.execute("ALTER TABLE staff ADD COLUMN gender TEXT DEFAULT 'Male'")
+    except:
+        pass # Columns already exist
+        
     conn.commit(); conn.close()
 init_db()
 
 # ============ DATA FUNCTIONS ============
 def get_staff_rows():
     conn = get_conn(); c = conn.cursor()
-    c.execute("SELECT staff_id, full_name, role FROM staff ORDER BY staff_id")
+    c.execute("SELECT staff_id, full_name, role, employment_type, gender FROM staff ORDER BY staff_id")
     rows = c.fetchall(); conn.close(); return rows
 
-def register_staff(staff_id, name, role):
+def register_staff(staff_id, name, role, emp_type, gender):
     conn = get_conn(); c = conn.cursor()
     if c.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone():
         conn.close(); return False, f"Staff ID '{staff_id}' already registered."
     if c.execute("SELECT 1 FROM staff WHERE full_name=? COLLATE NOCASE", (name,)).fetchone():
         conn.close(); return False, f"Name '{name}' already exists."
     try:
-        c.execute("INSERT INTO staff(staff_id, full_name, role) VALUES (?,?,?)", (staff_id, name, role))
-        conn.commit(); conn.close(); return True, f"'{name}' registered!"
+        c.execute("INSERT INTO staff(staff_id, full_name, role, employment_type, gender) VALUES (?,?,?,?,?)", 
+                  (staff_id, name, role, emp_type, gender))
+        conn.commit(); conn.close(); return True, f"'{name}' registered successfully!"
     except sqlite3.IntegrityError:
         conn.close(); return False, "Duplicate entry."
 
@@ -102,26 +118,41 @@ def do_clock_out(staff_id, today, now, img_b64):
 st.title("🏥 Hospital Attendance")
 tab_reg, tab_att, tab_rep = st.tabs(["🧑‍⚕️ Register", "⏱️ Attendance", "📊 Report"])
 
-# ---------- TAB 1: REGISTER ----------
+# ---------- TAB 1: REGISTER (WITH STRICT RADIOS) ----------
 with tab_reg:
     st.subheader("New Staff Registration")
+    st.caption("All fields are mandatory to create a staff profile.")
+    
     with st.form("reg_form", clear_on_submit=True):
         sid = st.text_input("Staff ID", placeholder="e.g., 101")
         name = st.text_input("Full Name", placeholder="e.g., John Doe")
         role = st.text_input("Role / Dept", placeholder="e.g., Nurse")
+        
+        # STRICT RADIO BUTTONS
+        st.markdown("**Employment Type (Required):**")
+        emp_type = st.radio("Select Type", ["Regular", "Outsource", "Contract"], horizontal=True, index=0)
+        
+        st.markdown("**Gender (Required):**")
+        gender = st.radio("Select Gender", ["Male", "Female"], horizontal=True, index=0)
+        
         submitted = st.form_submit_button("Register Staff", type="primary")
+        
     if submitted:
-        ok, msg = register_staff(sid.strip(), name.strip(), role.strip())
-        (st.success if ok else st.error)(msg)
+        if not sid.strip() or not name.strip() or not role.strip():
+            st.error("Please fill in all text fields.")
+        else:
+            ok, msg = register_staff(sid.strip(), name.strip(), role.strip(), emp_type, gender)
+            (st.success if ok else st.error)(msg)
 
 # ---------- TAB 2: MARK ATTENDANCE ----------
 with tab_att:
     st.subheader("Daily Attendance")
     staff_rows = get_staff_rows()
-    options = [f"{r[0]} - {r[1]} ({r[2]})" for r in staff_rows]
+    # Updated dropdown to show Employment Type for clarity
+    options = [f"{r[0]} - {r[1]} ({r[2]}) [{r[3]}]" for r in staff_rows]
 
     if not options:
-        st.warning("No staff registered yet.")
+        st.warning("No staff registered yet. HR must register staff first.")
     else:
         search_id = st.text_input("🔍 Search Staff ID", key="search_id")
         if search_id:
@@ -136,14 +167,14 @@ with tab_att:
         selected = st.selectbox("Select Staff Member", options, key="staff_select")
         sid = selected.split(" - ")[0]
         name = selected.split(" - ")[1].split(" (")[0]
-        role = selected.split("(")[1].replace(")", "")
+        role = selected.split("(")[1].split(")")[0]
 
         today = get_today_ist()
         now = get_time_ist()
         status = get_today_status(sid, today)
 
         if status["state"] == "not_clocked":
-            st.info("Tap the button below to open camera, take a selfie, and Clock In instantly.")
+            st.info("Tap below to open camera, take a selfie, and Clock In.")
             clock_in_photo = st.camera_input("🟢 TAP TO CLOCK IN & TAKE SELFIE", key=f"cam_in_{sid}")
             if clock_in_photo is not None:
                 img_b64 = compress_image_to_base64(clock_in_photo)
@@ -152,8 +183,7 @@ with tab_att:
                     st.success(f"✅ {msg} Time: {now}")
                     st.session_state[f"cam_in_{sid}"] = None
                     st.rerun()
-                else:
-                    st.error(msg)
+                else: st.error(msg)
 
         elif status["state"] == "open":
             arr = datetime.strptime(f"{today} {status['arrival']}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
@@ -175,22 +205,18 @@ with tab_att:
                         st.success(f"🏁 {msg} Time: {now}")
                         st.session_state[f"cam_out_{sid}"] = None
                         st.rerun()
-                    else:
-                        st.error(msg)
+                    else: st.error(msg)
 
         elif status["state"] == "completed":
             st.success("✅ Shift completed for today.")
             conn = get_conn(); c = conn.cursor()
             c.execute("SELECT checkin_img, checkout_img FROM attendance WHERE staff_id=? AND date=?", (sid, today))
             imgs = c.fetchone(); conn.close()
-            
             col1, col2 = st.columns(2)
             with col1:
-                if imgs and imgs[0] and isinstance(imgs[0], str):
-                    st.image(base64.b64decode(imgs[0]), caption="Check-In Selfie", width=150)
+                if imgs and imgs[0] and isinstance(imgs[0], str): st.image(base64.b64decode(imgs[0]), caption="Check-In", width=150)
             with col2:
-                if imgs and imgs[1] and isinstance(imgs[1], str):
-                    st.image(base64.b64decode(imgs[1]), caption="Check-Out Selfie", width=150)
+                if imgs and imgs[1] and isinstance(imgs[1], str): st.image(base64.b64decode(imgs[1]), caption="Check-Out", width=150)
 
 # ---------- TAB 3: REPORT ----------
 with tab_rep:
@@ -203,7 +229,9 @@ with tab_rep:
         end_date = date_range[1].strftime("%Y-%m-%d")
         
         conn = get_conn()
-        query = """SELECT a.date, s.staff_id, s.full_name, s.role, a.arrival, a.departure, a.checkin_img, a.checkout_img,
+        # Updated query to include employment_type and gender
+        query = """SELECT a.date, s.staff_id, s.full_name, s.role, s.employment_type AS 'Type', s.gender AS 'Gender', 
+                          a.arrival, a.departure, a.checkin_img, a.checkout_img,
                           CASE WHEN a.departure IS NULL THEN 'ON SHIFT' ELSE 'DONE' END AS status
                    FROM attendance a JOIN staff s ON a.staff_id = s.staff_id
                    WHERE a.date BETWEEN ? AND ? ORDER BY a.date DESC, a.arrival DESC"""
@@ -217,13 +245,11 @@ with tab_rep:
                 with st.container():
                     col1, col2 = st.columns([1, 2])
                     with col1:
-                        # FIX: Use pd.notna to check for empty images
                         if pd.notna(row['checkin_img']) and isinstance(row['checkin_img'], str):
                             st.image(base64.b64decode(row['checkin_img']), width=100)
-                        else:
-                            st.write("No Photo")
+                        else: st.write("No Photo")
                     with col2:
-                        st.markdown(f"**{row['full_name']}** ({row['role']})<br>ID: {row['staff_id']}", unsafe_allow_html=True)
+                        st.markdown(f"**{row['full_name']}** ({row['role']})<br>ID: {row['staff_id']} | {row['Gender']} | {row['Type']}", unsafe_allow_html=True)
                         st.write(f"📅 {row['date']} | 🟢 In: {row['arrival']} | 🔴 Out: {row['departure'] or '--'}")
                         st.caption(f"Status: {row['status']}")
                 st.divider()
@@ -234,26 +260,21 @@ with tab_rep:
                     df_text = dataframe.drop(columns=['checkin_img', 'checkout_img'])
                     df_text.to_excel(writer, index=False, sheet_name="Attendance")
                     ws = writer.sheets["Attendance"]
-                    ws.column_dimensions['A'].width = 12
-                    ws.column_dimensions['B'].width = 15
-                    ws.column_dimensions['C'].width = 20
-                    ws.column_dimensions['D'].width = 15
-                    ws.column_dimensions['E'].width = 15
+                    for col in ['A','B','C','D','E','F']: ws.column_dimensions[col].width = 15
+                    ws.column_dimensions['G'].width = 12
+                    ws.column_dimensions['H'].width = 12
                     
                     for idx, row in dataframe.iterrows():
                         excel_row = idx + 2
                         ws.row_dimensions[excel_row].height = 60
-                        
-                        # FIX: Strictly check if image data is a valid string before decoding
                         if pd.notna(row['checkin_img']) and isinstance(row['checkin_img'], str):
                             img = XLImage(io.BytesIO(base64.b64decode(row['checkin_img'])))
                             img.width = 50; img.height = 50
-                            ws.add_image(img, f"D{excel_row}")
-                            
+                            ws.add_image(img, f"I{excel_row}")
                         if pd.notna(row['checkout_img']) and isinstance(row['checkout_img'], str):
                             img = XLImage(io.BytesIO(base64.b64decode(row['checkout_img'])))
                             img.width = 50; img.height = 50
-                            ws.add_image(img, f"E{excel_row}")
+                            ws.add_image(img, f"J{excel_row}")
                 return buffer.getvalue()
 
             excel_data = create_excel_with_images(df)
