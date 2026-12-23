@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import io
 import base64
 import shutil
+import os
 from pathlib import Path
 from openpyxl.drawing.image import Image as XLImage
 from PIL import Image
@@ -13,55 +14,27 @@ from PIL import Image
 # ============ PAGE SETUP ============
 st.set_page_config(page_title="Hospital Attendance", page_icon="🏥", layout="centered", initial_sidebar_state="collapsed")
 
-# ============ MOBILE APP STYLING (Custom Button Replacement) ============
+# ============ MOBILE APP STYLING ============
 st.markdown("""
     <style>
-    /* Hide Streamlit default chrome */
     #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
     .stDeployButton {display: none;}
+    .stButton > button { width: 100%; padding: 14px; font-size: 16px; font-weight: bold; border-radius: 10px; margin-top: 5px; }
+    .stTextInput > div > div > input, .stDateInput > div > div > input { font-size: 16px; padding: 12px; }
     h1 {text-align: center; font-size: 24px; margin-bottom: 10px;}
     div[data-testid="stRadio"] > label { font-size: 14px; font-weight: bold; }
-
-    /* --- CUSTOM CAMERA BUTTON STYLING --- */
-    div[data-testid="stFileUploader"] {
-        width: 100%;
-        margin-top: 15px;
-    }
-    /* Hide the default widget label */
-    div[data-testid="stFileUploader"] > label {
-        display: none !important;
-    }
-    /* Hide the "Take photo or upload" text */
-    div[data-testid="stFileUploader"] > section > p {
-        display: none !important;
-    }
-    /* Style the actual button, hide its original text, and make it look like a primary button */
+    div[data-testid="stFileUploader"] { width: 100%; margin-top: 10px; }
+    div[data-testid="stFileUploader"] > section { padding: 0; border: none; }
     div[data-testid="stFileUploader"] > section > button {
-        width: 100%;
-        padding: 18px;
-        font-size: 20px;
-        font-weight: bold;
-        border-radius: 12px;
-        border: none;
-        cursor: pointer;
-        margin-top: 5px;
-        background-color: #28a745 !important; /* Green color */
-        color: transparent !important; /* Hides the default "Take photo" text */
-        position: relative;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        width: 100%; padding: 16px; font-size: 18px; font-weight: bold; border-radius: 12px;
+        color: white; border: none; cursor: pointer; margin-top: 5px;
+        background-color: #28a745 !important; color: transparent !important; position: relative;
     }
-    /* Inject our custom text over the button */
     div[data-testid="stFileUploader"] > section > button::after {
-        content: "📷 Click to Check In";
-        color: white;
-        position: absolute;
-        left: 0;
-        top: 50%;
-        transform: translateY(-50%);
-        width: 100%;
-        text-align: center;
-        pointer-events: none; /* Allows clicks to pass through to the real button */
+        content: "📷 Click to Check In"; color: white; position: absolute; left: 0; top: 50%;
+        transform: translateY(-50%); width: 100%; text-align: center; pointer-events: none;
     }
+    div[data-testid="stFileUploader"] > section > p { display: none; }
     </style>
 """, unsafe_allow_html=True)
 
@@ -78,7 +51,7 @@ def compress_image_to_base64(uploaded_file, max_size=(640, 640)):
     img.save(buffer, format="JPEG", quality=70)
     return base64.b64encode(buffer.getvalue()).decode('utf-8')
 
-# ============ DATABASE & BACKUP ============
+# ============ DATABASE (SQLite for stability) ============
 DB_FILE = "hospital.db"
 
 def get_conn():
@@ -101,16 +74,7 @@ def init_db():
     except: pass
     conn.commit(); conn.close()
 
-def create_daily_backup():
-    backup_dir = Path("backups")
-    backup_dir.mkdir(exist_ok=True)
-    today_str = get_today_ist()
-    backup_file = backup_dir / f"hospital_{today_str}.db"
-    if not backup_file.exists() and Path(DB_FILE).exists():
-        shutil.copy2(DB_FILE, backup_file)
-
 init_db()
-create_daily_backup()
 
 # ============ DATA FUNCTIONS ============
 def get_staff_rows():
@@ -165,7 +129,6 @@ tab_reg, tab_att, tab_rep = st.tabs(["🧑‍⚕️ Register", "⏱️ Attendanc
 # ---------- TAB 1: REGISTER ----------
 with tab_reg:
     st.subheader("New Staff Registration")
-    st.caption("All fields are mandatory to create a staff profile.")
     with st.form("reg_form", clear_on_submit=True):
         sid = st.text_input("Staff ID", placeholder="e.g., 101")
         name = st.text_input("Full Name", placeholder="e.g., John Doe")
@@ -189,7 +152,7 @@ with tab_att:
     options = [f"{r[0]} - {r[1]} ({r[2]}) [{r[3]}]" for r in staff_rows]
 
     if not options:
-        st.warning("No staff registered yet. HR must register staff first.")
+        st.warning("No staff registered yet.")
     else:
         search_id = st.text_input("🔍 Search Staff ID", key="search_id")
         if search_id:
@@ -210,49 +173,33 @@ with tab_att:
         now = get_time_ist()
         status = get_today_status(sid, today)
 
-        # --- NOT CLOCKED IN YET ---
         if status["state"] == "not_clocked":
             st.info("Tap the button below to open camera and Check In instantly.")
-            
-            # The Camera Input IS the Check In button (styled via CSS)
             clock_in_photo = st.camera_input("", key=f"cam_in_{sid}")
-            
             if clock_in_photo is not None:
                 img_b64 = compress_image_to_base64(clock_in_photo)
                 ok, msg = do_clock_in(sid, name, role, today, now, img_b64)
-                if ok:
-                    st.success(f"✅ {msg} Time: {now}")
-                    st.rerun() 
-                else: 
-                    st.error(msg)
+                if ok: st.success(f"✅ {msg} Time: {now}"); st.rerun() 
+                else: st.error(msg)
 
-        # --- ALREADY CLOCKED IN ---
         elif status["state"] == "open":
             arr = datetime.strptime(f"{today} {status['arrival']}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
             hrs = (datetime.now(IST) - arr).total_seconds() / 3600
             st.success(f"✅ Checked IN at {status['arrival']}")
-            
             if status.get("checkin_img") and isinstance(status["checkin_img"], str):
                 st.image(base64.b64decode(status["checkin_img"]), caption="Check-In Selfie", width=150)
 
             if hrs < 3:
                 st.warning(f"⏳ Minimum 3 hours required. Wait **{int((3 - hrs) * 60)} mins** to Check Out.")
             else:
-                st.info("3 hours completed. Tap the button below to take a selfie and Check Out.")
-                
-                # The Camera Input IS the Check Out button (styled via CSS)
+                st.info("3 hours completed. Tap below to take a selfie and Check Out.")
                 clock_out_photo = st.camera_input("", key=f"cam_out_{sid}")
-                
                 if clock_out_photo is not None:
                     img_b64 = compress_image_to_base64(clock_out_photo)
                     ok, msg = do_clock_out(sid, today, now, img_b64)
-                    if ok:
-                        st.success(f"🏁 {msg} Time: {now}")
-                        st.rerun()
-                    else: 
-                        st.error(msg)
+                    if ok: st.success(f"🏁 {msg} Time: {now}"); st.rerun()
+                    else: st.error(msg)
 
-        # --- COMPLETED SHIFT ---
         elif status["state"] == "completed":
             st.success("✅ Shift completed for today.")
             conn = get_conn(); c = conn.cursor()
@@ -326,19 +273,60 @@ with tab_rep:
                 use_container_width=True
             )
 
+    # ============ BACKUP & MS ACCESS EXPORT ============
     st.divider()
-    st.subheader("💾 Data Safety & Backup")
-    st.caption("Download the full database to keep a safe copy on your local device.")
+    st.subheader("💾 Data Safety & MS Access Export")
     
-    if Path(DB_FILE).exists():
-        with open(DB_FILE, "rb") as f:
-            st.download_button(
-                label="⬇️ Download Full Database Backup (.db)",
-                data=f,
-                file_name=f"hospital_backup_{get_today_ist()}.db",
-                mime="application/octet-stream",
-                use_container_width=True
-            )
-        st.success("✅ Automatic local backup is also running in the background.")
-    else:
-        st.warning("No database file found to backup.")
+    col_db, col_mdb = st.columns(2)
+    
+    with col_db:
+        st.caption("Download raw database backup:")
+        if Path(DB_FILE).exists():
+            with open(DB_FILE, "rb") as f:
+                st.download_button(label="⬇️ Download .db Backup", data=f, file_name=f"hospital_backup_{get_today_ist()}.db", mime="application/octet-stream", use_container_width=True)
+
+    with col_mdb:
+        st.caption("Convert to Microsoft Access (.mdb):")
+        try:
+            import pypyodbc
+            
+            def export_to_mdb():
+                mdb_file = "hospital_data.mdb"
+                if os.path.exists(mdb_file): os.remove(mdb_file)
+                
+                # Create new Access database
+                pypyodbc.win_create_mdb(mdb_file)
+                conn_str = f"DRIVER={{Microsoft Access Driver (*.mdb)}};DBQ={mdb_file};"
+                conn = pypyodbc.connect(conn_str)
+                cursor = conn.cursor()
+                
+                # Create tables
+                cursor.execute("""CREATE TABLE staff (
+                    staff_id TEXT PRIMARY KEY, full_name TEXT, role TEXT,
+                    employment_type TEXT, gender TEXT)""")
+                cursor.execute("""CREATE TABLE attendance (
+                    id AUTOINCREMENT PRIMARY KEY, staff_id TEXT, full_name TEXT, 
+                    role TEXT, date TEXT, arrival TEXT, departure TEXT)""")
+                
+                # Copy data from SQLite to Access
+                sqlite_conn = get_conn()
+                staff_data = sqlite_conn.execute("SELECT staff_id, full_name, role, employment_type, gender FROM staff").fetchall()
+                for row in staff_data:
+                    cursor.execute("INSERT INTO staff (staff_id, full_name, role, employment_type, gender) VALUES (?,?,?,?,?)", row)
+                
+                att_data = sqlite_conn.execute("SELECT staff_id, full_name, role, date, arrival, departure FROM attendance").fetchall()
+                for row in att_data:
+                    cursor.execute("INSERT INTO attendance (staff_id, full_name, role, date, arrival, departure) VALUES (?,?,?,?,?,?)", row)
+                
+                sqlite_conn.close()
+                conn.commit(); conn.close()
+                return mdb_file
+
+            if st.button("📥 Export to MS Access (.mdb)", use_container_width=True):
+                mdb_path = export_to_mdb()
+                with open(mdb_path, "rb") as f:
+                    st.download_button(label="⬇️ Click to Save .mdb File", data=f, file_name="hospital_data.mdb", mime="application/x-msaccess", use_container_width=True)
+                st.success("Ready to open in Microsoft Access!")
+                
+        except Exception as e:
+            st.warning("MS Access export requires Windows. Please use the Excel Export and import it into Access.")
