@@ -5,6 +5,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import io
 import base64
+import shutil
+from pathlib import Path
 from openpyxl.drawing.image import Image as XLImage
 from PIL import Image
 
@@ -19,12 +21,15 @@ st.markdown("""
     .stButton > button { width: 100%; padding: 14px; font-size: 16px; font-weight: bold; border-radius: 10px; margin-top: 5px; }
     .stTextInput > div > div > input, .stDateInput > div > div > input { font-size: 16px; padding: 12px; }
     h1 {text-align: center; font-size: 24px; margin-bottom: 10px;}
+    div[data-testid="stRadio"] > label { font-size: 14px; font-weight: bold; }
     
-    /* Make radio buttons look better on mobile */
-    div[data-testid="stRadio"] > label {
-        font-size: 14px;
-        font-weight: bold;
+    div[data-testid="stFileUploader"] { width: 100%; margin-top: 10px; }
+    div[data-testid="stFileUploader"] > section { padding: 0; border: none; }
+    div[data-testid="stFileUploader"] > section > button {
+        width: 100%; padding: 16px; font-size: 18px; font-weight: bold; border-radius: 12px;
+        color: white; border: none; cursor: pointer; margin-top: 5px;
     }
+    div[data-testid="stFileUploader"] > section > p { display: none; }
     </style>
 """, unsafe_allow_html=True)
 
@@ -41,8 +46,9 @@ def compress_image_to_base64(uploaded_file, max_size=(640, 640)):
     img.save(buffer, format="JPEG", quality=70)
     return base64.b64encode(buffer.getvalue()).decode('utf-8')
 
-# ============ DATABASE ============
+# ============ DATABASE & BACKUP ============
 DB_FILE = "hospital.db"
+
 def get_conn():
     conn = sqlite3.connect(DB_FILE, timeout=15)
     conn.execute("PRAGMA journal_mode=WAL;")
@@ -57,16 +63,22 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id TEXT NOT NULL, full_name TEXT NOT NULL, 
         role TEXT NOT NULL, date TEXT NOT NULL, arrival TEXT, departure TEXT,
         checkin_img TEXT, checkout_img TEXT)""")
-    
-    # Handle database upgrade for existing apps
     try:
         c.execute("ALTER TABLE staff ADD COLUMN employment_type TEXT DEFAULT 'Regular'")
         c.execute("ALTER TABLE staff ADD COLUMN gender TEXT DEFAULT 'Male'")
-    except:
-        pass # Columns already exist
-        
+    except: pass
     conn.commit(); conn.close()
+
+def create_daily_backup():
+    backup_dir = Path("backups")
+    backup_dir.mkdir(exist_ok=True)
+    today_str = get_today_ist()
+    backup_file = backup_dir / f"hospital_{today_str}.db"
+    if not backup_file.exists() and Path(DB_FILE).exists():
+        shutil.copy2(DB_FILE, backup_file)
+
 init_db()
+create_daily_backup()
 
 # ============ DATA FUNCTIONS ============
 def get_staff_rows():
@@ -116,27 +128,21 @@ def do_clock_out(staff_id, today, now, img_b64):
 
 # ============ UI ============
 st.title("🏥 Hospital Attendance")
-tab_reg, tab_att, tab_rep = st.tabs(["🧑‍⚕️ Register", "⏱️ Attendance", "📊 Report"])
+tab_reg, tab_att, tab_rep = st.tabs(["🧑‍⚕️ Register", "⏱️ Attendance", "📊 Report & Backup"])
 
-# ---------- TAB 1: REGISTER (WITH STRICT RADIOS) ----------
+# ---------- TAB 1: REGISTER ----------
 with tab_reg:
     st.subheader("New Staff Registration")
     st.caption("All fields are mandatory to create a staff profile.")
-    
     with st.form("reg_form", clear_on_submit=True):
         sid = st.text_input("Staff ID", placeholder="e.g., 101")
         name = st.text_input("Full Name", placeholder="e.g., John Doe")
         role = st.text_input("Role / Dept", placeholder="e.g., Nurse")
-        
-        # STRICT RADIO BUTTONS
         st.markdown("**Employment Type (Required):**")
         emp_type = st.radio("Select Type", ["Regular", "Outsource", "Contract"], horizontal=True, index=0)
-        
         st.markdown("**Gender (Required):**")
         gender = st.radio("Select Gender", ["Male", "Female"], horizontal=True, index=0)
-        
         submitted = st.form_submit_button("Register Staff", type="primary")
-        
     if submitted:
         if not sid.strip() or not name.strip() or not role.strip():
             st.error("Please fill in all text fields.")
@@ -148,7 +154,6 @@ with tab_reg:
 with tab_att:
     st.subheader("Daily Attendance")
     staff_rows = get_staff_rows()
-    # Updated dropdown to show Employment Type for clarity
     options = [f"{r[0]} - {r[1]} ({r[2]}) [{r[3]}]" for r in staff_rows]
 
     if not options:
@@ -173,40 +178,47 @@ with tab_att:
         now = get_time_ist()
         status = get_today_status(sid, today)
 
+        # --- NOT CLOCKED IN YET ---
         if status["state"] == "not_clocked":
-            st.info("Tap below to open camera, take a selfie, and Clock In.")
-            clock_in_photo = st.camera_input("🟢 TAP TO CLOCK IN & TAKE SELFIE", key=f"cam_in_{sid}")
+            st.info("Tap the button below to open camera and Check In instantly.")
+            clock_in_photo = st.camera_input("🟢 Check In", key=f"cam_in_{sid}")
+            
             if clock_in_photo is not None:
                 img_b64 = compress_image_to_base64(clock_in_photo)
                 ok, msg = do_clock_in(sid, name, role, today, now, img_b64)
                 if ok:
                     st.success(f"✅ {msg} Time: {now}")
-                    st.session_state[f"cam_in_{sid}"] = None
-                    st.rerun()
-                else: st.error(msg)
+                    # FIX: Removed manual session state reset to prevent Streamlit crash
+                    st.rerun() 
+                else: 
+                    st.error(msg)
 
+        # --- ALREADY CLOCKED IN ---
         elif status["state"] == "open":
             arr = datetime.strptime(f"{today} {status['arrival']}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
             hrs = (datetime.now(IST) - arr).total_seconds() / 3600
-            st.success(f"✅ Clocked IN at {status['arrival']}")
+            st.success(f"✅ Checked IN at {status['arrival']}")
             
             if status.get("checkin_img") and isinstance(status["checkin_img"], str):
                 st.image(base64.b64decode(status["checkin_img"]), caption="Check-In Selfie", width=150)
 
             if hrs < 3:
-                st.warning(f"⏳ Minimum 3 hours required. Wait **{int((3 - hrs) * 60)} mins** to Clock Out.")
+                st.warning(f"⏳ Minimum 3 hours required. Wait **{int((3 - hrs) * 60)} mins** to Check Out.")
             else:
-                st.info("3 hours completed. Tap below to take a selfie and Clock Out.")
-                clock_out_photo = st.camera_input("🔴 TAP TO CLOCK OUT & TAKE SELFIE", key=f"cam_out_{sid}")
+                st.info("3 hours completed. Tap below to take a selfie and Check Out.")
+                clock_out_photo = st.camera_input("🔴 Check Out", key=f"cam_out_{sid}")
+                
                 if clock_out_photo is not None:
                     img_b64 = compress_image_to_base64(clock_out_photo)
                     ok, msg = do_clock_out(sid, today, now, img_b64)
                     if ok:
                         st.success(f"🏁 {msg} Time: {now}")
-                        st.session_state[f"cam_out_{sid}"] = None
+                        # FIX: Removed manual session state reset to prevent Streamlit crash
                         st.rerun()
-                    else: st.error(msg)
+                    else: 
+                        st.error(msg)
 
+        # --- COMPLETED SHIFT ---
         elif status["state"] == "completed":
             st.success("✅ Shift completed for today.")
             conn = get_conn(); c = conn.cursor()
@@ -218,7 +230,7 @@ with tab_att:
             with col2:
                 if imgs and imgs[1] and isinstance(imgs[1], str): st.image(base64.b64decode(imgs[1]), caption="Check-Out", width=150)
 
-# ---------- TAB 3: REPORT ----------
+# ---------- TAB 3: REPORT & BACKUP ----------
 with tab_rep:
     st.subheader("Attendance Report")
     today_ist_date = datetime.now(IST).date()
@@ -229,7 +241,6 @@ with tab_rep:
         end_date = date_range[1].strftime("%Y-%m-%d")
         
         conn = get_conn()
-        # Updated query to include employment_type and gender
         query = """SELECT a.date, s.staff_id, s.full_name, s.role, s.employment_type AS 'Type', s.gender AS 'Gender', 
                           a.arrival, a.departure, a.checkin_img, a.checkout_img,
                           CASE WHEN a.departure IS NULL THEN 'ON SHIFT' ELSE 'DONE' END AS status
@@ -261,27 +272,39 @@ with tab_rep:
                     df_text.to_excel(writer, index=False, sheet_name="Attendance")
                     ws = writer.sheets["Attendance"]
                     for col in ['A','B','C','D','E','F']: ws.column_dimensions[col].width = 15
-                    ws.column_dimensions['G'].width = 12
-                    ws.column_dimensions['H'].width = 12
-                    
                     for idx, row in dataframe.iterrows():
                         excel_row = idx + 2
                         ws.row_dimensions[excel_row].height = 60
                         if pd.notna(row['checkin_img']) and isinstance(row['checkin_img'], str):
                             img = XLImage(io.BytesIO(base64.b64decode(row['checkin_img'])))
-                            img.width = 50; img.height = 50
-                            ws.add_image(img, f"I{excel_row}")
+                            img.width = 50; img.height = 50; ws.add_image(img, f"I{excel_row}")
                         if pd.notna(row['checkout_img']) and isinstance(row['checkout_img'], str):
                             img = XLImage(io.BytesIO(base64.b64decode(row['checkout_img'])))
-                            img.width = 50; img.height = 50
-                            ws.add_image(img, f"J{excel_row}")
+                            img.width = 50; img.height = 50; ws.add_image(img, f"J{excel_row}")
                 return buffer.getvalue()
 
             excel_data = create_excel_with_images(df)
             st.download_button(
-                label=f"⬇️ Download Excel with Photos",
+                label=f"⬇️ Download Excel Report ({start_date} to {end_date})",
                 data=excel_data,
                 file_name=f"Attendance_{start_date}_to_{end_date}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True
             )
+
+    st.divider()
+    st.subheader("💾 Data Safety & Backup")
+    st.caption("Download the full database to keep a safe copy on your local device.")
+    
+    if Path(DB_FILE).exists():
+        with open(DB_FILE, "rb") as f:
+            st.download_button(
+                label="⬇️ Download Full Database Backup (.db)",
+                data=f,
+                file_name=f"hospital_backup_{get_today_ist()}.db",
+                mime="application/octet-stream",
+                use_container_width=True
+            )
+        st.success("✅ Automatic local backup is also running in the background.")
+    else:
+        st.warning("No database file found to backup.")
