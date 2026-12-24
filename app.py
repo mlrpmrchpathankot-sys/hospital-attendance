@@ -7,6 +7,7 @@ import base64
 from openpyxl.drawing.image import Image as XLImage
 from PIL import Image
 from supabase import create_client, Client
+from openpyxl.utils import get_column_letter
 
 # ============ PAGE SETUP ============
 st.set_page_config(page_title="Hospital Attendance", page_icon="🏥", layout="centered", initial_sidebar_state="collapsed")
@@ -58,10 +59,68 @@ def init_supabase():
 
 supabase = init_supabase()
 
+# ============ AUTO-CREATE TABLES IF THEY DON'T EXIST ============
+def ensure_tables_exist():
+    """Creates tables if they don't exist using Supabase REST API"""
+    try:
+        # Try to query the staff table
+        supabase.table("staff").select("staff_id").limit(1).execute()
+    except Exception as e:
+        if "PGRST125" in str(e) or "Invalid path" in str(e):
+            # Table doesn't exist, create it via SQL
+            st.warning("⚠️ Tables not found. Creating them automatically...")
+            try:
+                supabase.rpc('create_tables_if_not_exist').execute()
+            except:
+                # RPC doesn't exist, use direct SQL via REST
+                st.error("""
+                    ⚠️ **Tables need to be created manually in Supabase.**
+                    
+                    Please go to your Supabase Dashboard → SQL Editor and run this:
+                    
+                    ```sql
+                    CREATE TABLE IF NOT EXISTS staff (
+                        staff_id TEXT PRIMARY KEY,
+                        full_name TEXT UNIQUE NOT NULL,
+                        role TEXT NOT NULL,
+                        employment_type TEXT NOT NULL,
+                        gender TEXT NOT NULL
+                    );
+                    
+                    CREATE TABLE IF NOT EXISTS attendance (
+                        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                        staff_id TEXT NOT NULL,
+                        full_name TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        date TEXT NOT NULL,
+                        arrival TEXT,
+                        departure TEXT,
+                        checkin_img TEXT,
+                        checkout_img TEXT
+                    );
+                    
+                    ALTER TABLE staff ENABLE ROW LEVEL SECURITY;
+                    ALTER TABLE attendance ENABLE ROW LEVEL SECURITY;
+                    
+                    CREATE POLICY "Allow all staff" ON staff FOR ALL USING (true) WITH CHECK (true);
+                    CREATE POLICY "Allow all attendance" ON attendance FOR ALL USING (true) WITH CHECK (true);
+                    ```
+                    
+                    Then restart your Supabase project (Settings → General → Restart project).
+                """)
+                st.stop()
+
+# Call this at startup
+ensure_tables_exist()
+
 # ============ DATA FUNCTIONS ============
 def get_staff_rows():
-    response = supabase.table("staff").select("*").order("staff_id").execute()
-    return response.data
+    try:
+        response = supabase.table("staff").select("*").order("staff_id").execute()
+        return response.data
+    except Exception as e:
+        st.error(f"Error fetching staff: {e}")
+        return []
 
 def register_staff(staff_id, name, role, emp_type, gender):
     # Check ID
@@ -214,14 +273,12 @@ with tab_rep:
         start_date = date_range[0].strftime("%Y-%m-%d")
         end_date = date_range[1].strftime("%Y-%m-%d")
         
-        # Fetch data from Supabase
         response = supabase.table("attendance").select("*, staff:staff_id(employment_type, gender)").gte("date", start_date).lte("date", end_date).order("date", desc=True).execute()
         raw_data = response.data
         
         if not raw_data:
             st.info("No records found.")
         else:
-            # Format for Pandas
             df = pd.DataFrame([{
                 "Date": r["date"], "StaffID": r["staff_id"], "FullName": r["full_name"], 
                 "Role": r["role"], "EmploymentType": r["staff"]["employment_type"], 
@@ -251,18 +308,12 @@ with tab_rep:
                     df_text.to_excel(writer, index=False, sheet_name="Attendance")
                     ws = writer.sheets["Attendance"]
                     n = len(df_text.columns)
-                    col_in  = chr(64 + n + 1) if n < 26 else 'A' # Simplified column letter
-                    col_out = chr(64 + n + 2) if n < 25 else 'B'
-                    # Fallback for column letters
-                    from openpyxl.utils import get_column_letter
                     col_in = get_column_letter(n + 1)
                     col_out = get_column_letter(n + 2)
-
-                    ws[f"{col_in}1"]  = "Check-In Photo"
+                    ws[f"{col_in}1"] = "Check-In Photo"
                     ws[f"{col_out}1"] = "Check-Out Photo"
-                    ws.column_dimensions[col_in].width  = 12
+                    ws.column_dimensions[col_in].width = 12
                     ws.column_dimensions[col_out].width = 12
-
                     for idx, row in dataframe.iterrows():
                         excel_row = idx + 2
                         ws.row_dimensions[excel_row].height = 60
@@ -287,4 +338,4 @@ with tab_rep:
 
     st.divider()
     st.subheader("💾 Data Backup & Export")
-    st.success("☁️ Your data is permanently safe in the Supabase Cloud! It will never reset.")
+    st.success("☁️ Your data is permanently safe in the Supabase Cloud!")
