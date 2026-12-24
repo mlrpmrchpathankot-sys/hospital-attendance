@@ -7,6 +7,7 @@ import io
 import base64
 from pathlib import Path
 from openpyxl.drawing.image import Image as XLImage
+from openpyxl.utils import get_column_letter
 from PIL import Image
 
 # ============ PAGE SETUP ============
@@ -121,6 +122,39 @@ def do_clock_out(staff_id, today, now, img_b64):
     c.execute("UPDATE attendance SET departure=?, checkout_img=? WHERE id=?", (now, img_b64, s["id"]))
     conn.commit(); conn.close(); return True, "Clocked OUT successfully!"
 
+# ============ EXCEL EXPORT WITH IMAGES (FIXED) ============
+def create_excel_with_images(dataframe):
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df_text = dataframe.drop(columns=['checkin_img', 'checkout_img'])
+        df_text.to_excel(writer, index=False, sheet_name="Attendance")
+        ws = writer.sheets["Attendance"]
+
+        n = len(df_text.columns)          # number of text columns
+        col_in  = get_column_letter(n + 1)
+        col_out = get_column_letter(n + 2)
+
+        # Header labels for the photo columns
+        ws[f"{col_in}1"]  = "Check-In Photo"
+        ws[f"{col_out}1"] = "Check-Out Photo"
+        ws.column_dimensions[col_in].width  = 12
+        ws.column_dimensions[col_out].width = 12
+        for c in range(1, n + 1):
+            ws.column_dimensions[get_column_letter(c)].width = 15
+
+        for idx, row in dataframe.iterrows():
+            excel_row = idx + 2
+            ws.row_dimensions[excel_row].height = 60
+            if pd.notna(row['checkin_img']) and isinstance(row['checkin_img'], str):
+                img = XLImage(io.BytesIO(base64.b64decode(row['checkin_img'])))
+                img.width = 60; img.height = 60
+                ws.add_image(img, f"{col_in}{excel_row}")
+            if pd.notna(row['checkout_img']) and isinstance(row['checkout_img'], str):
+                img = XLImage(io.BytesIO(base64.b64decode(row['checkout_img'])))
+                img.width = 60; img.height = 60
+                ws.add_image(img, f"{col_out}{excel_row}")
+    return buffer.getvalue()
+
 # ============ UI ============
 st.title("🏥 Hospital Attendance")
 tab_reg, tab_att, tab_rep = st.tabs(["🧑‍⚕️ Register", "⏱️ Attendance", "📊 Report & Backup"])
@@ -221,16 +255,18 @@ with tab_rep:
         end_date = date_range[1].strftime("%Y-%m-%d")
         
         conn = get_conn()
-        query = """SELECT a.date, s.staff_id, s.full_name, s.role, s.employment_type AS 'Type', s.gender AS 'Gender', 
-                          a.arrival, a.departure, a.checkin_img, a.checkout_img,
-                          CASE WHEN a.departure IS NULL THEN 'ON SHIFT' ELSE 'DONE' END AS status
+        query = """SELECT a.date AS 'Date', s.staff_id AS 'StaffID', s.full_name AS 'FullName', 
+                          s.role AS 'Role', s.employment_type AS 'EmploymentType', s.gender AS 'Gender',
+                          a.arrival AS 'ArrivalTime', a.departure AS 'DepartureTime',
+                          a.checkin_img AS 'checkin_img', a.checkout_img AS 'checkout_img',
+                          CASE WHEN a.departure IS NULL THEN 'ON SHIFT' ELSE 'COMPLETED' END AS 'Status'
                    FROM attendance a JOIN staff s ON a.staff_id = s.staff_id
                    WHERE a.date BETWEEN ? AND ? ORDER BY a.date DESC, a.arrival DESC"""
         df = pd.read_sql_query(query, conn, params=(start_date, end_date))
         conn.close()
 
         if df.empty:
-            st.info(f"No records found.")
+            st.info("No records found.")
         else:
             for _, row in df.iterrows():
                 with st.container():
@@ -240,33 +276,14 @@ with tab_rep:
                             st.image(base64.b64decode(row['checkin_img']), width=100)
                         else: st.write("No Photo")
                     with col2:
-                        st.markdown(f"**{row['full_name']}** ({row['role']})<br>ID: {row['staff_id']} | {row['Gender']} | {row['Type']}", unsafe_allow_html=True)
-                        st.write(f"📅 {row['date']} | 🟢 In: {row['arrival']} | 🔴 Out: {row['departure'] or '--'}")
-                        st.caption(f"Status: {row['status']}")
+                        st.markdown(f"**{row['FullName']}** ({row['Role']})<br>ID: {row['StaffID']} | {row['Gender']} | {row['EmploymentType']}", unsafe_allow_html=True)
+                        st.write(f"📅 {row['Date']} | 🟢 In: {row['ArrivalTime']} | 🔴 Out: {row['DepartureTime'] or '--'}")
+                        st.caption(f"Status: {row['Status']}")
                 st.divider()
-
-            # Excel Export with Images
-            def create_excel_with_images(dataframe):
-                buffer = io.BytesIO()
-                with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                    df_text = dataframe.drop(columns=['checkin_img', 'checkout_img'])
-                    df_text.to_excel(writer, index=False, sheet_name="Attendance")
-                    ws = writer.sheets["Attendance"]
-                    for col in ['A','B','C','D','E','F']: ws.column_dimensions[col].width = 15
-                    for idx, row in dataframe.iterrows():
-                        excel_row = idx + 2
-                        ws.row_dimensions[excel_row].height = 60
-                        if pd.notna(row['checkin_img']) and isinstance(row['checkin_img'], str):
-                            img = XLImage(io.BytesIO(base64.b64decode(row['checkin_img'])))
-                            img.width = 50; img.height = 50; ws.add_image(img, f"I{excel_row}")
-                        if pd.notna(row['checkout_img']) and isinstance(row['checkout_img'], str):
-                            img = XLImage(io.BytesIO(base64.b64decode(row['checkout_img'])))
-                            img.width = 50; img.height = 50; ws.add_image(img, f"J{excel_row}")
-                return buffer.getvalue()
 
             excel_data = create_excel_with_images(df)
             st.download_button(
-                label=f"⬇️ Download Excel Report ({start_date} to {end_date})",
+                label=f"⬇️ Download Excel Report WITH Photos ({start_date} to {end_date})",
                 data=excel_data,
                 file_name=f"Attendance_{start_date}_to_{end_date}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -277,17 +294,14 @@ with tab_rep:
     st.divider()
     st.subheader("💾 Data Backup & Export")
     
-    # Excel Export for MS Access
-    st.markdown("### 📊 Export for Microsoft Access")
+    st.markdown("### 📊 Export Full Database (with Photos) for MS Access")
     st.markdown("""
     <div class="access-instructions">
     <strong>How to import into MS Access:</strong><br>
-    1. Click the button below to download the Excel file<br>
-    2. Open Microsoft Access on your Windows PC<br>
-    3. Go to <strong>External Data</strong> tab → <strong>New Data Source</strong> → <strong>From File</strong> → <strong>Excel</strong><br>
-    4. Select the downloaded file and click <strong>OK</strong><br>
-    5. Choose <strong>"Import the source data into a new table"</strong> and click <strong>Finish</strong><br>
-    6. Your data is now in Access! ✅
+    1. Click the button below to download the Excel file (includes staff photos)<br>
+    2. Open Microsoft Access → <strong>External Data</strong> tab → <strong>New Data Source</strong> → <strong>From File</strong> → <strong>Excel</strong><br>
+    3. Select the downloaded file → <strong>OK</strong> → <strong>"Import the source data into a new table"</strong> → <strong>Finish</strong><br>
+    4. Your data + photos are now in Access! ✅
     </div>
     """, unsafe_allow_html=True)
     
@@ -297,35 +311,29 @@ with tab_rep:
             SELECT a.date AS 'Date', s.staff_id AS 'StaffID', s.full_name AS 'FullName', 
                    s.role AS 'Role', s.employment_type AS 'EmploymentType', s.gender AS 'Gender',
                    a.arrival AS 'ArrivalTime', a.departure AS 'DepartureTime',
+                   a.checkin_img AS 'checkin_img', a.checkout_img AS 'checkout_img',
                    CASE WHEN a.departure IS NULL THEN 'ON SHIFT' ELSE 'COMPLETED' END AS 'Status'
-            FROM attendance a 
-            JOIN staff s ON a.staff_id = s.staff_id
+            FROM attendance a JOIN staff s ON a.staff_id = s.staff_id
             ORDER BY a.date DESC
         """, conn)
         conn.close()
         
         if not full_df.empty:
-            buffer = io.BytesIO()
-            with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                full_df.to_excel(writer, index=False, sheet_name="AttendanceData")
-            
+            excel_data = create_excel_with_images(full_df)   # <-- NOW INCLUDES PHOTOS
             st.download_button(
-                label="⬇️ Download Full Database as Excel (for MS Access Import)",
-                data=buffer.getvalue(),
+                label="⬇️ Download Full Database as Excel WITH Photos",
+                data=excel_data,
                 file_name=f"Hospital_Full_Database_{get_today_ist()}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True,
                 type="primary"
             )
-            st.success("✅ This Excel file can be imported directly into Microsoft Access!")
+            st.success("✅ This Excel file contains all records AND the staff photos!")
         else:
             st.info("No attendance records to export yet.")
     
     st.divider()
-    
-    # Raw Database Backup
     st.markdown("### 🗄️ Raw Database Backup")
-    st.caption("Download the complete database file (for advanced users)")
     if Path(DB_FILE).exists():
         with open(DB_FILE, "rb") as f:
             st.download_button(
@@ -335,6 +343,5 @@ with tab_rep:
                 mime="application/octet-stream",
                 use_container_width=True
             )
-        st.success("✅ This is the complete database with all records and photos.")
     else:
         st.warning("No database file found.")
